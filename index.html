@@ -348,7 +348,7 @@ async function loadAll(){
   S.lib = normLib(localLib); S.active = localActive; S.sessions = lsGet('sessions') || [];
 }
 // La nube no guarda listas vacías: al leer, las recreamos para que nada falle
-var VERSION='v10';
+var VERSION='v11';
 function fixData(){
   if(!S.lib) return;
   if(S.active){ S.active.exercises=(S.active.exercises||[]).filter(Boolean).map(function(e){ e.sets=(e.sets||[]).filter(Boolean); return e; }); }
@@ -538,7 +538,7 @@ function routineLines(r, max){
 }
 
 function viewHome(){
-  var h=head('Entrenar','Elige una rutina o empieza en blanco.');
+  var h=head('Entrenar','Elige una rutina o empieza en blanco.')+backupBanner();
   h+='<button class="btn primary block" style="margin-top:0" data-a="start-empty">Entrenamiento vacío</button>';
   h+='<h2 class="sec">Tus rutinas</h2>';
   if(!S.lib.routines.length) h+='<div class="card empty">Aún no tienes rutinas. Crea la primera en la pestaña Rutinas.</div>';
@@ -688,7 +688,7 @@ function viewSettings(){
 
   h+='<section class="card"><h3>Entrenos del reloj</h3><p class="sub" style="margin-top:4px">Llegan solos: abre la mini app en el reloj con el móvil cerca y, al abrir Strong Gym, aparecen en el historial. Solo si falla, pega aquí el código manual (SGH1:).</p><label class="lbl" for="watch-import">Código del reloj</label><textarea id="watch-import" class="code" rows="4" placeholder="SGH1:..." autocomplete="off" spellcheck="false"></textarea><div class="row" style="margin-top:8px"><button class="btn primary sm" data-a="import-watch">Importar entrenos</button></div></section>';
 
-  h+='<section class="card"><h3>Copia de seguridad</h3><p class="sub" style="margin-top:4px">Guarda tus rutinas y entrenos en un archivo, o recupéralos desde uno.</p><div class="row" style="margin-top:10px"><button class="btn primary sm" data-a="backup-save">Descargar copia</button><label class="btn sm" for="restore-file" style="display:inline-flex;align-items:center">Restaurar copia</label><input id="restore-file" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px" data-i="restore-file"></div>';
+  h+='<section class="card"><h3>Copia de seguridad</h3><p class="sub" style="margin-top:4px">Guarda tus rutinas y entrenos en un archivo, o recupéralos desde uno. <b>'+(backupDays()===null?'Última copia: nunca.':(backupDays()===0?'Última copia: hoy.':'Última copia: hace '+backupDays()+' días.'))+'</b> El archivo incluye tu código de conexión: guárdalo en un sitio privado (tu correo, tu nube personal).</p><div class="row" style="margin-top:10px"><button class="btn primary sm" data-a="backup-save">Descargar copia</button><label class="btn sm" for="restore-file" style="display:inline-flex;align-items:center">Restaurar copia</label><input id="restore-file" type="file" accept=".json,application/json" style="position:absolute;opacity:0;width:1px;height:1px" data-i="restore-file"></div>';
   if(S.backupText){ h+='<label class="lbl" for="backup-text">Copia en texto</label><textarea id="backup-text" class="code" readonly rows="6">'+esc(S.backupText)+'</textarea><div class="row" style="margin-top:8px"><button class="btn sm" data-a="copy-backup">Copiar texto</button></div>'; }
   h+='</section>';
 
@@ -1004,11 +1004,24 @@ async function sendWatch(r){
   S.lib.settings.watchId=r.id; S.lib.settings.watchName=r.name; saveLib();
 }
 function pairCode(){ return 'SGC1:'+CLOUD_URL+'|'+store.secret; }
-function backupData(){ return { app:'infinity-gym', version:1, exported:Date.now(), lib:S.lib, sessions:S.sessions, active:S.active }; }
+function backupData(){ return { app:'infinity-gym', version:1, exported:Date.now(), lib:S.lib, sessions:S.sessions, active:S.active, cloud:(typeof pairCode==='function'?pairCode():null) }; }
+var DAY=86400000;
+function backupDays(){ var t=S.lib&&S.lib.settings&&S.lib.settings.lastBackup; return t?Math.floor((Date.now()-t)/DAY):null; }
+function needsBackup(){
+  var st=S.lib.settings, hasData=S.sessions.length>0 || S.lib.routines.some(function(r){ return !r.example; });
+  if(!hasData) return false;
+  if(st.backupSnooze && Date.now()-st.backupSnooze<7*DAY) return false;
+  var d=backupDays(); return d===null || d>=30;
+}
+function backupBanner(){
+  if(!needsBackup()) return '';
+  var d=backupDays();
+  return '<section class="card" style="border-color:var(--accent)"><h3>Haz una copia de seguridad</h3><p class="sub" style="margin-top:4px">'+(d===null?'Todavía no has guardado ninguna copia de tus datos.':'Hace '+d+' días que no guardas una copia.')+' Tarda 10 segundos y te protege si cambias de móvil o borras los datos del navegador.</p><div class="row" style="margin-top:10px"><button class="btn primary sm" data-a="go-backup">Hacer copia ahora</button><button class="btn sm" data-a="backup-snooze">Más tarde</button></div></section>';
+}
 async function saveBackup(){
   var json=JSON.stringify(backupData(),null,1);
   if(!S.dl){ S.backupText=json; renderMain(); notify('Descarga no disponible aquí: copia el texto'); return; }
-  try{ await S.dl.save({filename:'strong-gym-copia.json', data:json}); notify('Copia guardada'); }
+  try{ await S.dl.save({filename:'strong-gym-copia.json', data:json}); S.lib.settings.lastBackup=Date.now(); saveLib(); renderMain(); notify('Copia guardada'); }
   catch(e){ if(e && e.code==='declined') return; S.backupText=json; renderMain(); notify('No se pudo descargar: copia el texto'); }
 }
 function restoreBackup(file){
@@ -1124,6 +1137,8 @@ document.addEventListener('click', function(e){
     case 'del-session': ask('¿Borrar este entreno del historial?','Borrar', function(){ S.sessions=S.sessions.filter(function(s){ return s.id!==d.id; }); enqueue('del-'+d.id, function(){ return removeSession(d.id); }); renderMain(); }); break;
     case 'copy-watch': { var sel=routineById(S.exportId)||S.lib.routines[0]; if(sel) copyText(watchCode(sel),'watch-code'); break; }
     case 'copy-payload': { var sp=routineById(S.exportId)||S.lib.routines[0]; if(sp) copyText(watchPayload(sp),'watch-payload'); break; }
+    case 'go-backup': S.tab='ajustes'; renderMain(); window.scrollTo(0,0); break;
+    case 'backup-snooze': S.lib.settings.backupSnooze=Date.now(); saveLib(); renderMain(); break;
     case 'copy-backup': copyText(S.backupText,'backup-text'); break;
     case 'backup-save': saveBackup(); break;
     case 'reset-all': ask('Se borrarán todas tus rutinas, ejercicios propios y el historial. No se puede deshacer.','Borrar todo', resetAll); break;
