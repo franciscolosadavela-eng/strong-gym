@@ -348,7 +348,7 @@ async function loadAll(){
   S.lib = normLib(localLib); S.active = localActive; S.sessions = lsGet('sessions') || [];
 }
 // La nube no guarda listas vacías: al leer, las recreamos para que nada falle
-var VERSION='v12';
+var VERSION='v13';
 function fixData(){
   if(!S.lib) return;
   if(S.active){ S.active.exercises=(S.active.exercises||[]).filter(Boolean).map(function(e){ e.sets=(e.sets||[]).filter(Boolean); return e; }); }
@@ -523,6 +523,7 @@ function watchPayload(r){
   return 'SG2:'+JSON.stringify({n:r.name, x:xs, s:steps});
 }
 function longNames(r){ return r.exercises.filter(function(e){ return e.name.length>20; }).map(function(e){ return e.name; }); }
+function watchLabel(id){ if(!onWatch(id)) return 'Al reloj'; return (typeof watchPending==='function' && watchPending(id)) ? 'En el reloj (pendiente)' : 'En el reloj ✓'; }
 function onWatch(id){ return (S.lib.settings.watchIds||[]).indexOf(id)>=0; }
 function routineById(id){ return S.lib.routines.find(function(r){ return r.id===id; }); }
 
@@ -579,12 +580,12 @@ function viewActive(){
 }
 
 function viewRoutines(){
-  var h=head('Rutinas','Diséñalas aquí y llévalas al reloj.','<button class="btn primary" data-a="new-routine">Nueva</button>');
+  var h=head('Rutinas','Diséñalas aquí y llévalas al reloj.','<button class="btn primary" data-a="new-routine">Nueva</button>')+(typeof watchStatusLine==='function'?watchStatusLine():'');
   if(!S.lib.routines.length) h+='<div class="card empty">Todavía no hay rutinas. Pulsa «Nueva» para crear la primera.</div>';
   S.lib.routines.forEach(function(r){
     h+='<section class="card"><h3>'+esc(r.name)+(r.example?'<span class="badge">Ejemplo</span>':'')+'</h3>'+routineLines(r,6)
      +'<div class="row"><button class="btn primary sm" data-a="start-routine" data-id="'+esc(r.id)+'">Empezar</button><button class="btn sm" data-a="edit-routine" data-id="'+esc(r.id)+'">Editar</button><button class="btn sm ghost" data-a="dup-routine" data-id="'+esc(r.id)+'">Duplicar</button>'
-     +(typeof syncWatch==='function' ? '<button class="btn sm'+(onWatch(r.id)?' primary':'')+'" data-a="toggle-watch" data-id="'+esc(r.id)+'" aria-pressed="'+onWatch(r.id)+'">'+(onWatch(r.id)?'En el reloj ✓':'Al reloj')+'</button>' : '')+'</div></section>';
+     +(typeof syncWatch==='function' ? '<button class="btn sm'+(onWatch(r.id)?' primary':'')+'" data-a="toggle-watch" data-id="'+esc(r.id)+'" aria-pressed="'+onWatch(r.id)+'">'+watchLabel(r.id)+'</button>' : '')+'</div></section>';
   });
   h+='<button class="btn block" data-a="open-library">Biblioteca de ejercicios</button>';
   return h;
@@ -1016,11 +1017,38 @@ async function syncWatch(){
   S.lib.settings.watchIds=ids; S.lib.settings.watchNames=ids.map(function(id){ return routineById(id).name; });
   S.lib.settings.watchId=ids[0]||null; S.lib.settings.watchName=ids.length?routineById(ids[0]).name:'';
   S.lib.settings.watchSynced=Date.now(); saveLib();
+  refreshWatchState();
 }
 async function sendWatch(r){
   var ids=watchIds();
   if(ids.indexOf(r.id)<0){ if(ids.length>=MAX_WATCH) throw new Error('max'); ids.push(r.id); }
   S.lib.settings.watchIds=ids; await syncWatch();
+}
+// ---- estado del reloj: qué ha descargado y cuándo se conectó por última vez ----
+function agoText(t){
+  var m=Math.round((Date.now()-t)/60000);
+  if(m<1) return 'hace un momento'; if(m<60) return 'hace '+m+' min';
+  var h=Math.round(m/60); if(h<24) return 'hace '+h+(h===1?' hora':' horas');
+  var d=Math.round(h/24); return 'hace '+d+(d===1?' día':' días');
+}
+async function refreshWatchState(){
+  if(store.mode!=='cloud') return;
+  try{
+    var es=await fb('watch/estado'), ru=await fb('watch/rutinas'), up={};
+    Object.keys(ru||{}).forEach(function(k){ if(ru[k]) up[k]=ru[k].updated; });
+    S.watchState={ t:(es&&es.t)||0, ids:(es&&es.ids)||{}, up:up };
+    if(S.tab==='rutinas' && !S.stack.length) renderMain();
+  }catch(e){ console.log('refreshWatchState', e); }
+}
+function watchPending(id){ var w=S.watchState; if(!w) return false; return w.up[id]!==undefined && w.ids[id]!==w.up[id]; }
+function watchStatusLine(){
+  var ids=watchIds(); if(!ids.length) return '';
+  var w=S.watchState;
+  if(!w) return '<p class="sub" style="margin:-6px 0 12px">Comprobando el estado del reloj…</p>';
+  var pend=ids.filter(watchPending).length, ok=ids.length-pend;
+  var txt=!w.t ? 'El reloj todavía no se ha conectado. Abre la mini app con el móvil cerca.'
+    : 'Último contacto del reloj: <b>'+agoText(w.t)+'</b>. '+(pend? '<b>'+pend+' pendiente'+(pend>1?'s':'')+'</b> de descargar (abre la mini app con el móvil cerca).' : 'Todo al día.');
+  return '<p class="sub" style="margin:-6px 0 12px" role="status">'+txt+'</p>';
 }
 function removedRoutine(id){
   if(!onWatch(id)) return;
@@ -1219,8 +1247,8 @@ document.addEventListener('keydown', function(e){
   fixData();
   S.ready=true;
   renderMain(); renderRest();
-  pullWatch();
-  document.addEventListener('visibilitychange', function(){ if(!document.hidden) pullWatch(); });
+  pullWatch(); refreshWatchState();
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden){ pullWatch(); refreshWatchState(); } });
 })();
 })();
 </script>
