@@ -357,7 +357,7 @@ async function loadAll(){
   S.lib = normLib(localLib); S.active = localActive; S.sessions = lsGet('sessions') || [];
 }
 // La nube no guarda listas vacías: al leer, las recreamos para que nada falle
-var VERSION='v15';
+var VERSION='v16';
 function fixData(){
   if(!S.lib) return;
   if(S.active){ S.active.exercises=(S.active.exercises||[]).filter(Boolean).map(function(e){ e.sets=(e.sets||[]).filter(Boolean); return e; }); }
@@ -631,13 +631,31 @@ function watchCode(r){
   var lines=r.exercises.map(function(e){ return '  { nombre: '+JSON.stringify(e.name)+', series: '+e.series+', peso: '+e.peso+', reps: '+e.reps+', descanso: '+e.descanso+' },'; });
   return 'const RUTINA = [\n'+lines.join('\n')+'\n];';
 }
+// Ejercicios equivalentes (mismo músculo principal y mismo tipo), para cambiarlos desde el reloj
+function altsFor(name, skip){
+  var e=findEx(name); if(!e) return [];
+  var t=e.t, mus=(e.p&&e.p.length)?e.p[0]:null, out=[];
+  allExercises().forEach(function(c){
+    if(c.name===e.name || c.t!==t || c.name.length>40 || (skip&&skip.indexOf(c.name)>-1)) return;
+    var ok = mus ? (c.p&&c.p.indexOf(mus)>-1) : (c.group===e.group);
+    if(!ok) return;
+    var sc=(c.pop?4:0)+(c.ph?1:0)+(c.equip!==e.equip?2:0)+((c.p&&c.p[0]===mus)?1:0)+(norm(c.name).split(' ')[0]===norm(e.name).split(' ')[0]?3:0)-c.name.length/100;
+    out.push({n:c.name, sc:sc});
+  });
+  out.sort(function(a,b){ return b.sc-a.sc; });
+  return out.slice(0,4).map(function(o){ return o.n; });
+}
 function watchPayload(r){
   var names=[], xs=[], steps=routineSteps(r).map(function(st){
     var ix=names.indexOf(st.ex.name);
     if(ix<0){ ix=names.length; names.push(st.ex.name); xs.push([st.ex.name, TCODE[st.ex.t||exType(st.ex.name)]||'k']); }
     return [ix, st.k, st.peso, st.reps, st.rest];
   });
-  return 'SG2:'+JSON.stringify({n:r.name, x:xs, s:steps});
+  var inR=r.exercises.map(function(e){ return e.name; });
+  var q=names.map(function(nm){ return altsFor(nm, inR); });
+  var o={n:r.name, x:xs, s:steps};
+  if(q.some(function(a){ return a.length; })) o.q=q;
+  return 'SG2:'+JSON.stringify(o);
 }
 function longNames(r){ return r.exercises.filter(function(e){ return e.name.length>20; }).map(function(e){ return e.name; }); }
 function watchLabel(id){ if(!onWatch(id)) return 'Al reloj'; return (typeof watchPending==='function' && watchPending(id)) ? 'En el reloj (pendiente)' : 'En el reloj ✓'; }
